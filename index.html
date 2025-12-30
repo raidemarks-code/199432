@@ -1,0 +1,212 @@
+﻿<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>1942 - Mobile Touch Edition</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: #0f172a;
+            touch-action: none; /* Impede o scroll da página ao jogar */
+            user-select: none;
+        }
+        canvas {
+            image-rendering: pixelated;
+            display: block;
+            margin: 0 auto;
+            background: #1a4480;
+            max-width: 100vw;
+            max-height: 80vh;
+        }
+    </style>
+</head>
+<body class="flex flex-col items-center justify-center min-h-screen">
+
+    <div class="absolute top-4 left-4 right-4 flex justify-between items-start z-30 pointer-events-none">
+        <div class="bg-black/40 p-2 rounded font-mono text-yellow-400">
+            <div id="ui-score">SCORE: 000000</div>
+            <div id="ui-lives" class="text-red-400">LIVES: 3</div>
+        </div>
+        <button id="btn-sound" class="pointer-events-auto text-white p-2 bg-slate-800 rounded-full">
+            <span id="sound-icon">🔊</span>
+        </button>
+    </div>
+
+    <div id="start-screen" class="absolute inset-0 bg-slate-900 flex flex-col items-center justify-center z-20">
+        <h1 class="text-6xl font-bold text-yellow-400 mb-2 font-mono" style="text-shadow: 4px 4px 0 #8B4513">1942</h1>
+        <p class="text-blue-300 mb-8 font-mono text-center px-4">DESLIZE PARA MOVER E ATIRAR</p>
+        <button id="btn-start" class="bg-red-600 hover:bg-red-500 text-white text-xl px-10 py-5 font-mono rounded-full shadow-xl">
+            PLAY
+        </button>
+    </div>
+
+    <div class="relative border-4 border-slate-600 rounded-lg overflow-hidden">
+        <canvas id="gameCanvas" width="320" height="400"></canvas>
+    </div>
+
+    <div id="game-over-screen" class="absolute inset-0 bg-black/90 flex flex-col items-center justify-center z-40 hidden">
+        <h2 class="text-4xl font-bold text-red-500 mb-4 font-mono">GAME OVER</h2>
+        <button id="btn-restart" class="bg-green-600 text-white px-8 py-4 font-mono rounded">RETRY</button>
+    </div>
+
+    <script>
+        class RetroAudio {
+            constructor() { this.ctx = null; this.enabled = true; }
+            init() { if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)(); }
+            playShoot() {
+                if (!this.enabled || !this.ctx) return;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.connect(gain); gain.connect(this.ctx.destination);
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(800, this.ctx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(100, this.ctx.currentTime + 0.1);
+                gain.gain.setValueAtTime(0.05, this.ctx.currentTime);
+                osc.start(); osc.stop(this.ctx.currentTime + 0.1);
+            }
+            playExplosion() {
+                if (!this.enabled || !this.ctx) return;
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.connect(gain); gain.connect(this.ctx.destination);
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(100, this.ctx.currentTime);
+                gain.gain.setValueAtTime(0.1, this.ctx.currentTime);
+                gain.gain.linearRampToValueAtTime(0, this.ctx.currentTime + 0.2);
+                osc.start(); osc.stop(this.ctx.currentTime + 0.2);
+            }
+        }
+
+        const audio = new RetroAudio();
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        let game = null;
+        let isTouching = false;
+
+        function initGame() {
+            game = {
+                player: { x: 144, y: 320, width: 32, height: 32, shootCooldown: 0, invincible: 0 },
+                bullets: [], enemies: [], explosions: [],
+                scrollY: 0, spawnTimer: 0, score: 0, lives: 3, gameOver: false
+            };
+        }
+
+        // --- Lógica de Movimento Touch ---
+        function handleInput(e) {
+            if (!game || game.gameOver) return;
+            
+            const rect = canvas.getBoundingClientRect();
+            const touch = e.touches ? e.touches[0] : e;
+            
+            // Converte a posição do toque para a escala interna do canvas (320x400)
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            
+            // Centraliza o avião no dedo (subtraindo metade da largura/altura)
+            game.player.x = (touch.clientX - rect.left) * scaleX - 16;
+            game.player.y = (touch.clientY - rect.top) * scaleY - 32; // Um pouco acima do dedo para visualização
+
+            // Limites da tela
+            game.player.x = Math.max(0, Math.min(canvas.width - 32, game.player.x));
+            game.player.y = Math.max(0, Math.min(canvas.height - 32, game.player.y));
+        }
+
+        canvas.addEventListener('touchstart', (e) => { isTouching = true; handleInput(e); e.preventDefault(); });
+        canvas.addEventListener('touchmove', (e) => { handleInput(e); e.preventDefault(); });
+        canvas.addEventListener('touchend', () => { isTouching = false; });
+        
+        // Mouse para testar no PC
+        canvas.addEventListener('mousedown', (e) => { isTouching = true; handleInput(e); });
+        canvas.addEventListener('mousemove', (e) => { if(isTouching) handleInput(e); });
+        canvas.addEventListener('mouseup', () => { isTouching = false; });
+
+        function drawPlayer(x, y, inv) {
+            if (inv > 0 && Math.floor(Date.now()/50) % 2 === 0) return;
+            ctx.fillStyle = '#fff'; ctx.fillRect(x+12, y, 8, 24); ctx.fillRect(x, y+8, 32, 8);
+            ctx.fillStyle = '#ff0000'; ctx.fillRect(x+8, y+20, 4, 4); ctx.fillRect(x+20, y+20, 4, 4);
+        }
+
+        function gameLoop() {
+            if (game.gameOver) return;
+            
+            ctx.fillStyle = '#1a4480'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            // Tiro automático
+            if (isTouching && game.player.shootCooldown <= 0) {
+                game.bullets.push({ x: game.player.x + 14, y: game.player.y });
+                game.player.shootCooldown = 10;
+                audio.playShoot();
+            }
+            if (game.player.shootCooldown > 0) game.player.shootCooldown--;
+
+            // Balas
+            game.bullets = game.bullets.filter(b => {
+                b.y -= 7;
+                ctx.fillStyle = '#ff0'; ctx.fillRect(b.x, b.y, 4, 10);
+                return b.y > -10;
+            });
+
+            // Inimigos
+            game.spawnTimer++;
+            if (game.spawnTimer > 50) {
+                game.enemies.push({ x: Math.random() * 280, y: -40 });
+                game.spawnTimer = 0;
+            }
+
+            game.enemies = game.enemies.filter(e => {
+                e.y += 3;
+                ctx.fillStyle = '#4a5d23'; ctx.fillRect(e.x+12, e.y+8, 8, 20); ctx.fillRect(e.x, e.y+12, 32, 6);
+                
+                // Colisão com bala
+                let alive = true;
+                game.bullets.forEach((b, i) => {
+                    if (b.x > e.x && b.x < e.x+32 && b.y > e.y && b.y < e.y+32) {
+                        alive = false; game.bullets.splice(i, 1);
+                        game.score += 100;
+                        audio.playExplosion();
+                    }
+                });
+
+                // Colisão com jogador
+                if (alive && game.player.invincible <= 0) {
+                    if (game.player.x < e.x+28 && game.player.x+28 > e.x && game.player.y < e.y+28 && game.player.y+28 > e.y) {
+                        game.lives--;
+                        game.player.invincible = 60;
+                        alive = false;
+                        if (game.lives <= 0) game.gameOver = true;
+                    }
+                }
+                return alive && e.y < 450;
+            });
+
+            if (game.player.invincible > 0) game.player.invincible--;
+            drawPlayer(game.player.x, game.player.y, game.player.invincible);
+
+            document.getElementById('ui-score').innerText = `SCORE: ${String(game.score).padStart(6, '0')}`;
+            document.getElementById('ui-lives').innerText = `LIVES: ${game.lives}`;
+
+            if (game.gameOver) {
+                document.getElementById('game-over-screen').classList.remove('hidden');
+            } else {
+                requestAnimationFrame(gameLoop);
+            }
+        }
+
+        document.getElementById('btn-start').onclick = () => {
+            audio.init();
+            document.getElementById('start-screen').classList.add('hidden');
+            initGame();
+            gameLoop();
+        };
+
+        document.getElementById('btn-restart').onclick = () => {
+            document.getElementById('game-over-screen').classList.add('hidden');
+            initGame();
+            gameLoop();
+        };
+    </script>
+</body>
+</html>
